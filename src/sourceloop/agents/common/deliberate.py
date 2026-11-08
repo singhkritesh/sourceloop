@@ -15,6 +15,8 @@ class Move:
     kind: str                  # accept | counter | walk | award
     price: Decimal | None
     text: str                  # one plain sentence describing the move to the chooser
+    lead_weeks: int | None = None      # a trade move also changes the delivery time (None = the lead time stays as it is)
+    payment_days: int | None = None    # ... or the payment term (None = unchanged)
 
 
 @dataclass

@@ -22,6 +22,7 @@ from sourceloop.api.routers import (
     approvals,
     audit_export,
     auth,
+    governance,
     health,
     mailbox,
     org,
@@ -169,6 +170,7 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None) -> 
     app.include_router(reviewers.router, prefix=API_PREFIX)
     app.include_router(perspective.router, prefix=API_PREFIX)
     app.include_router(org.router, prefix=API_PREFIX)
+    app.include_router(governance.router, prefix=API_PREFIX)
     app.include_router(mailbox.router, prefix=API_PREFIX)
     app.include_router(supplier_profile.router, prefix=API_PREFIX)
     return app

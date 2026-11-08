@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from sourceloop.agents.buyer.agent import BuyerPolicy
 from sourceloop.agents.common import contracts as K
+from sourceloop.agents.common.trade import Trade
 from sourceloop.data.enums import ProviderKindEnum, StageEnum
 from sourceloop.llm.config import LlmConfig, ModelRef, ProviderCfg
 from sourceloop.orchestrator.runtime import RunConfig
@@ -160,10 +161,45 @@ class NegotiationCfg(_Section):
         "switch", help=("In a live run, each agent's next move (accept, counter, walk) is chosen by the 'fast' model from a menu the code builds. "
                         "Every option is already inside the agent's own limits and the conduct judge still reviews each turn. If the model is "
                         "unavailable or unsure, the rule-based move is used and the reason is recorded. Off: rule-based moves only.")))
+    patience: Decimal = Field(Decimal("1"), ge=1, le=3, json_schema_extra=W(
+        "number", help=("How slowly each side lowers what it will accept. 1 = steadily with the rounds; 2 = it holds out longer in the early rounds and gives "
+                        "more late, like a real negotiation. Both agents use it; higher numbers mean more rounds before a deal.")))
+    supplier_concession: Decimal = Field(Decimal("0.5"), gt=0, le=1, json_schema_extra=W(
+        "number", help=("The share of the remaining gap a supplier's steady counter closes (0.5 = it moves to the midpoint). The buyer's own share is "
+                        "'concession'. Lower numbers mean smaller steps and more rounds before the two sides meet.")))
+    min_rounds: int = Field(1, ge=1, le=8, json_schema_extra=W(
+        "number", help=("Neither agent accepts the other's price before this round, unless the price already meets the buyer's target or the supplier "
+                        "has nothing more to give. A higher number means more back and forth before a deal; it can never exceed the most rounds.")))
+    llm_notes: bool = Field(True, exclude_if=lambda v: v is True, json_schema_extra=W(
+        "switch", help=("In a live run, the 'fast' model writes what each agent says with its move (an opening quote, a counter, an acceptance, a walk-away) "
+                        "in plain words. It only describes the move the code chose; every number in the text is checked against the numbers it was given, "
+                        "and a text that fails the check is replaced by a plain template sentence. Off: template sentences only.")))
+    trade_terms: bool = Field(False, exclude_if=lambda v: not v, json_schema_extra=W(
+        "switch", help=("Besides price, the agents trade two terms inside the rounds: a supplier may offer a lower price for a longer delivery time (never beyond "
+                        "what the buyer said it can take), and a buyer may offer to pay sooner in return for a smaller move on price. Both are priced by the "
+                        "assumptions below, which are NOT measured facts; each agent is given only its own figures. The hard limits (floor, ceiling, "
+                        "maximum delivery time, minimum step) are still checked on the real price and delivery time. Off: price only.")))
+    lead_saving_pct: Decimal = Field(Decimal("1.5"), ge=0, le=10, exclude_if=lambda v: v == Decimal("1.5"), json_schema_extra=W(
+        "number", help="ASSUMED: what one extra week of delivery time saves the SUPPLIER, in % of the price. Only the supplier agent is given this."))
+    lead_cost_pct: Decimal = Field(Decimal("1"), ge=0, le=10, exclude_if=lambda v: v == Decimal("1"), json_schema_extra=W(
+        "number", help="ASSUMED: what one extra week of waiting costs the BUYER, in % of the price. Only the buyer agent is given this."))
+    supplier_rate_pct: Decimal = Field(Decimal("12"), ge=0, le=60, exclude_if=lambda v: v == Decimal("12"), json_schema_extra=W(
+        "number", help=("ASSUMED: the supplier's yearly cost of money, in %. Cash that arrives sooner is worth this to it. The buyer's own figure is "
+                        "'financing_rate_pct' in the workflow section. Each agent is given only its own.")))
+    early_pay_days: int = Field(10, ge=0, le=120, exclude_if=lambda v: v == 10, json_schema_extra=W(
+        "number", help="The shorter payment term a buyer may offer in return for a smaller move on price (the standard term is 'payment_base_days')."))
+    max_extra_weeks: int = Field(2, ge=1, le=12, exclude_if=lambda v: v == 2, json_schema_extra=W(
+        "number", help="The most weeks a supplier proposes to add to its delivery time in one trade."))
     judge_llm: bool = Field(False, exclude_if=lambda v: not v, json_schema_extra=W(
         "switch", help=("Every negotiation turn is always judged by code (direction of movement, stalling, lowballing, crossing, giving up early, "
                         "overpaying). Turn this on to also ask the 'fast' model for a second opinion. The model can only add a concern; it can "
                         "never end a negotiation or soften the code verdict.")))
+
+    @model_validator(mode="after")
+    def _min_not_above_max(self) -> NegotiationCfg:
+        if self.min_rounds > self.max_rounds:
+            raise ValueError("min_rounds cannot be higher than max_rounds")
+        return self
 
 
 class WorkflowCfg(_Section):
@@ -298,7 +334,14 @@ class StudioConfig(_Section):
                          confirm_requirement=w.checkpoints.requirement_confirmation, supplier_acceptance=w.checkpoints.supplier_acceptance, agent_rfi=w.agent_rfi, follow_up_attempts=w.follow_up_attempts,
                          leverage=w.leverage, use_saved_profile=w.use_saved_profile, payment_term_options=w.payment_term_options, payment_base_days=w.payment_base_days, financing_rate_pct=w.financing_rate_pct,
                          need_autonomy=int(w.autonomy.get(StageEnum.NEED, 1)), batched_async=w.checkpoints.batched_async,
-                         judge_llm=w.negotiation.judge_llm, llm_moves=w.negotiation.llm_moves)
+                         judge_llm=w.negotiation.judge_llm, llm_moves=w.negotiation.llm_moves,
+                         llm_notes=w.negotiation.llm_notes, min_rounds=w.negotiation.min_rounds)
+
+    def trade_for(self, side: str) -> Trade:
+        """The trade figures ONE side is handed: its own cost of money and its own value of a week, never the other side's."""
+        n, w = self.workflow.negotiation, self.workflow
+        return Trade(enabled=n.trade_terms, base_days=w.payment_base_days, early_days=min(n.early_pay_days, w.payment_base_days), max_extra_weeks=n.max_extra_weeks,
+                     rate_pct=w.financing_rate_pct if side == "buyer" else n.supplier_rate_pct, lead_pct=n.lead_cost_pct if side == "buyer" else n.lead_saving_pct)
 
     def to_buyer_policy(self) -> BuyerPolicy:
         n, w = self.workflow.negotiation, self.workflow
@@ -349,6 +392,8 @@ class StudioConfig(_Section):
                             buyer_max_factor=sc.buyer_max_factor, buyer_target_factor=sc.buyer_target_factor,
                             min_buyer_rating=sc.min_buyer_rating, margin_pct=sc.margin_pct,
                             run=self.to_run_config(config_version), max_rounds=self.workflow.negotiation.max_rounds,
+                            supplier_concession=self.workflow.negotiation.supplier_concession, patience=self.workflow.negotiation.patience,
+                            buyer_trade=self.trade_for("buyer"), supplier_trade=self.trade_for("supplier"),
                             extra_rules=self.to_extra_rules(), news_timeout_s=news_timeout,
                             news_concurrency=self.workflow.concurrency,
                             supplier_max_tool_calls=self.agents["supplier_lead"].max_tool_calls

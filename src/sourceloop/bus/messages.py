@@ -77,13 +77,15 @@ class FollowUp(Strict):
 
 
 LEVERAGE_SIGNALS = ("OTHER_OFFERS", "PRICE_BELOW", "FASTER_DELIVERY", "MORE_RELIABLE", "PAID_LESS_BEFORE")
+SUPPLIER_LEVERAGE_SIGNALS = ("CAPACITY_TIGHT", "FASTER_THAN_ASKED", "STRONG_RECORD")
 LEVERAGE_BANDS = ("UP_TO_5", "5_TO_10", "10_TO_20", "OVER_20")
 
 
 class Leverage(Strict):
-    """What the buyer's agent may say about competing offers: closed signals and a rounded band, never a name, an exact price or any terms.
-    The orchestrator builds it from the real offers and checks it before delivery, so it cannot be a bluff."""
-    signals: tuple[Literal["OTHER_OFFERS", "PRICE_BELOW", "FASTER_DELIVERY", "MORE_RELIABLE", "PAID_LESS_BEFORE"], ...] = Field(min_length=1, max_length=5)
+    """What an agent may say to strengthen its position: closed signals and, for the buyer, a rounded band; never a name, an exact price or any terms.
+    The buyer's signals speak of competing offers, the supplier's of its own capacity, lead time and record. The orchestrator builds either one from the
+    real facts and checks it before delivery, so it cannot be a bluff."""
+    signals: tuple[Literal["OTHER_OFFERS", "PRICE_BELOW", "FASTER_DELIVERY", "MORE_RELIABLE", "PAID_LESS_BEFORE", "CAPACITY_TIGHT", "FASTER_THAN_ASKED", "STRONG_RECORD"], ...] = Field(min_length=1, max_length=5)
     price_gap_band: Literal["UP_TO_5", "5_TO_10", "10_TO_20", "OVER_20"] | None = None
     based_on: int = Field(ge=0, le=50)
 
@@ -126,6 +128,7 @@ class Offer(Strict):
     lead_time_weeks: int = Field(gt=0, le=104)
     capacity_units: int = Field(gt=0)
     note: str = Field(default="", max_length=300)
+    payment_days: int | None = Field(default=None, ge=0, le=365)   # the payment term this price is quoted at; None = the standard term (sent only when a side trades it)
 
 
 class Counter(Offer):
@@ -134,10 +137,12 @@ class Counter(Offer):
 
 class Accept(Strict):
     offer_id: UUID
+    note: str = Field(default="", max_length=300)   # what the agent says out loud; display only, never fed to the other agent's model
 
 
 class Reject(Strict):
     reason_code: str = Field(max_length=40)
+    note: str = Field(default="", max_length=300)
 
 
 class ContractDraft(Strict):

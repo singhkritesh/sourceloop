@@ -51,7 +51,7 @@ SENDERS: dict[T, frozenset[str]] = {
     T.RFI: frozenset({"buyer"}),
     T.RFI_REPLY: frozenset({"supplier"}),
     T.FOLLOW_UP: frozenset({"buyer"}),
-    T.LEVERAGE: frozenset({"buyer"}),
+    T.LEVERAGE: frozenset({"buyer", "supplier"}),  # each side states only what the orchestrator built from the facts and re-verified
     T.QUAL_RESULT: frozenset({"buyer", "orchestrator"}),
     T.RFQ: frozenset({"buyer"}),
     T.OFFER: frozenset({"supplier"}),

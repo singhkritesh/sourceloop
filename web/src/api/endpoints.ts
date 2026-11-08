@@ -1,8 +1,8 @@
 import { http } from './http';
 import type { NegotiationSummary } from './summaryTypes';
 import type {
-  ActivityItem, ActivitySummary, AgentPerformance, Approval, AuditEventRec, AuditVerify, Me, OrgInfo, OrgSummary, OrgUser, OverrideRate, OverridesView, OverrideSpec, Overview,
-  Project, ProjectMessage, ProjectRecord, Role, Scenario, SettingsView,
+  ActivityItem, ActivitySummary, AgentPerformance, Approval, AuditEventRec, AuditVerify, Identity, MandateView, Me, OrgInfo, OrgSummary, OrgUser, OverrideRate, OverridesView, OverrideSpec, Overview,
+  Project, ProjectMessage, ProjectRecord, Role, Scenario, SbnConsole, SettingsView,
 } from './types';
 
 export interface DemoAccount { email: string; role: string; org: string; org_kind: string }
@@ -88,6 +88,10 @@ export const org = {
   overrides: (orgId?: string) => http.get<OverridesView>('/org/overrides', { query: orgQ(orgId) }),
   saveOverrides: (payload: OverrideSpec, note: string, orgId?: string) =>
     http.put<{ version: number; content_hash: string }>(`/org/overrides${orgId ? `?org_id=${orgId}` : ''}`, { payload, note }),
+  mandate: (orgId?: string) => http.get<MandateView>('/org/mandate', { query: orgQ(orgId) }),
+  saveMandate: (payload: Record<string, unknown>, note: string) => http.put<{ version: number }>('/org/mandate', { payload, note }),
+  identity: (orgId?: string) => http.get<Identity>('/org/identity', { query: orgQ(orgId) }),
+  saveIdentity: (b: { legal_name: string; signatory: string }) => http.put<Identity>('/org/identity', b),
   rollbackOverrides: (to_version: number, orgId?: string) =>
     http.post<{ version: number }>(`/org/overrides/rollback${orgId ? `?org_id=${orgId}` : ''}`, { to_version }),
 };
@@ -95,6 +99,11 @@ export const admin = {
   orgs: () => http.get<{ items: OrgSummary[] }>('/admin/orgs'),
   createOrg: (b: { name: string; kind: 'BUYER' | 'SUPPLIER'; admin_email: string }) =>
     http.post<{ org: { id: string; name: string; kind: string }; admin: OrgUser; initial_password: string }>('/admin/orgs', b),
+  console: () => http.get<SbnConsole>('/admin/console'),
+  setThresholds: (b: { warn_at: number; review_at: number }) => http.put<{ warn_at: number; review_at: number }>('/admin/console/thresholds', b),
+  verify: (id: string) => http.post<{ status: string }>(`/admin/orgs/${id}/verify`),
+  suspend: (id: string, reason: string) => http.post<{ status: string }>(`/admin/orgs/${id}/suspend`, { reason }),
+  reinstate: (id: string, reason: string) => http.post<{ status: string }>(`/admin/orgs/${id}/reinstate`, { reason }),
   createStaff: (b: { email: string; role: Role }) => http.post<{ user: OrgUser; initial_password: string }>('/admin/staff', b),
 };
 

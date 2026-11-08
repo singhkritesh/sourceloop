@@ -39,3 +39,16 @@ AWARD_RUBRIC = (
     "You advise a buyer on which supplier should win the contract. Pick the supplier with the best overall value: a lower landed cost is better, "
     "a lower delivery-delay risk is better, a shorter lead time is better. Do not pick a supplier only because it is first in the list."
 )
+
+
+NOTE_BUYER = (
+    "You are the procurement manager of a buyer, talking to a supplier you want to do business with. Write what you would say out loud this round: "
+    "at most 45 words, natural and courteous, direct about what you propose and why. Always state the exact price you are proposing or accepting, as given. Use ONLY the facts below. "
+    "Never mention a budget, target, ceiling, limit or any other company's offer in numbers. Do not invent facts or numbers. The facts for this round follow in the next message."
+)
+NOTE_SUPPLIER = (
+    "You are the sales manager of a supplier, talking to a buyer whose business you would like to win. Write what you would say out loud this round: "
+    "at most 45 words, natural and courteous, direct about what you propose and why. Always state the exact price you are proposing or accepting, as given. Use ONLY the facts below. "
+    "Never mention your costs, margin, floor, limit or any other customer. Do not invent facts or numbers. The facts for this round follow in the next message."
+)
+NOTE_VARS: frozenset[str] = frozenset()

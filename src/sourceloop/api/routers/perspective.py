@@ -27,6 +27,7 @@ from sourceloop.api.deps import (
     supplier_scoped,
 )
 from sourceloop.api.errors import ApiError
+from sourceloop.api.negotiation_summary import agreed_offer
 from sourceloop.api.negotiation_summary import build as build_summary
 from sourceloop.api.studio_support import pinned_config
 from sourceloop.data.db import get_session
@@ -141,7 +142,7 @@ async def _buyer_overview(db: AsyncSession, proj: Project) -> dict[str, Any]:
     pid = proj.id
     sups = (await db.execute(select(ProjectSupplier, Supplier).join(Supplier, Supplier.id == ProjectSupplier.supplier_id)
                              .where(ProjectSupplier.project_id == pid).order_by(Supplier.name_norm, Supplier.id))).all()
-    offers = list((await db.execute(select(Offer).where(Offer.project_id == pid).order_by(Offer.round, Offer.supplier_id, Offer.side))).scalars())
+    offers = list((await db.execute(select(Offer).where(Offer.project_id == pid).order_by(Offer.round, Offer.supplier_id, Offer.side.desc()))).scalars())  # the supplier quotes first in a round
     contract = (await db.execute(select(Contract).where(Contract.project_id == pid))).scalar_one_or_none()
     last: dict[str, Offer] = {}
     for o in offers:
@@ -158,9 +159,11 @@ async def _buyer_overview(db: AsyncSession, proj: Project) -> dict[str, Any]:
     award = None
     if contract:
         winner = next((c for c in cands if c["supplier_id"] == contract.supplier_id), None)
+        agreed = await agreed_offer(db, pid, contract.supplier_id)  # the price settled on, not the supplier's last quote
+        fall = winner["latest_offer"] if winner and winner["latest_offer"] else None
         award = {"supplier_id": contract.supplier_id, "name": winner["name"] if winner else contract.supplier_id,
-                 "unit_price": winner["latest_offer"]["unit_price"] if winner and winner["latest_offer"] else None,
-                 "lead_time_weeks": winner["latest_offer"]["lead_time_weeks"] if winner and winner["latest_offer"] else None}
+                 "unit_price": str(agreed.unit_price) if agreed else (fall["unit_price"] if fall else None),
+                 "lead_time_weeks": agreed.lead_time_weeks if agreed else (fall["lead_time_weeks"] if fall else None)}
     names = {s.id: s.name for _, s in sups}
     # the supplier whose confirmation is awaited is named, so the buyer sees WHICH supplier was awarded (the evidence holds its id only)
     decisions = [{"kind": a.kind.value, "role": a.target_role.value, "status": a.status.value, "stage": a.stage,
@@ -177,7 +180,7 @@ async def _buyer_overview(db: AsyncSession, proj: Project) -> dict[str, Any]:
 async def _supplier_overview(db: AsyncSession, proj: Project, p: Principal) -> dict[str, Any]:
     """Only this supplier organization's own thread. Nothing about other suppliers, the buyer's qualification, limits or internal decisions."""
     mine = await own_supplier_ids(db, p, proj.id)
-    offers = list((await db.execute(select(Offer).where(Offer.project_id == proj.id, Offer.supplier_id.in_(mine)).order_by(Offer.round, Offer.side))).scalars()) if mine else []
+    offers = list((await db.execute(select(Offer).where(Offer.project_id == proj.id, Offer.supplier_id.in_(mine)).order_by(Offer.round, Offer.supplier_id, Offer.side.desc()))).scalars()) if mine else []  # your quote first in a round
     contract = (await db.execute(select(Contract).where(Contract.project_id == proj.id))).scalar_one_or_none()
     won = bool(contract and contract.supplier_id in mine and proj.outcome and proj.outcome.value == "DEAL")
     closed = proj.status.value in ("DONE", "STOPPED")
@@ -185,7 +188,9 @@ async def _supplier_overview(db: AsyncSession, proj: Project, p: Principal) -> d
                            "outcome": ("DEAL" if won else "CLOSED") if closed else None}
     out["negotiation_review"] = await _judged_turns(db, proj.id, set(mine))
     if won and contract:  # the KEY itself is absent for everyone else: a losing supplier's payload never mentions a contract
-        out["contract"] = {"status": contract.status, "signed": contract.status == "SIGNED", "clauses": list(contract.clauses or [])}
+        agreed = await agreed_offer(db, proj.id, contract.supplier_id)
+        out["contract"] = {"status": contract.status, "signed": contract.status == "SIGNED", "clauses": list(contract.clauses or []),
+                           **({"agreed_unit_price": str(agreed.unit_price), "agreed_lead_time_weeks": agreed.lead_time_weeks} if agreed else {})}
     return out
 
 

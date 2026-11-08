@@ -102,3 +102,11 @@ The supplier user's **Our figures** page (`/profile`) saves capacity, lead time,
 
 - **Audit log** button on every project row and in the project header opens a panel (no page change) with the project's audit trail in plain sentences, newest last, with a 'chain verified' badge for a buyer. A supplier sees only its own part of the record. Prices and limits are never in it (see the negotiation summary).
 - **Decisions in place.** A project row that waits on you shows 'your decision'; clicking it, or 'Review and decide' on the project page, opens the same approval panel as the Approvals page over the current page. If a project has several open decisions the first is shown and the badge counts the rest.
+
+## The negotiation conversation
+
+The project page shows each negotiation as a conversation per supplier (buyer and supplier alike, each its own view): every quote and counter in order, how far each moved from its own previous figure, what each side said about its position, why a move was chosen, how far apart the two sides still are, and how it ended (agreed, walked away, or stopped by the conduct check). It is read from the same code-built summary a person confirms before deciding, so the two always agree. The agreed price shown everywhere is the accepted offer, not the supplier's last quote. When the agents trade something besides price, the step line says so (`Payment in 10 days.`, `Delivery changes from 5 to 7 weeks.`) and the deal card shows the agreed payment term.
+
+### What was said, and where each side stands
+
+Every bubble in the conversation shows what the agent said in its own words (written by the local model in live runs, a plain sentence otherwise), with the numbers and the move the code chose underneath. A closing remark appears under each ending. Under each thread, **Where you stand** is written from the viewer's own point of view and never uses the other side's limits: rounds used, how the other side has been moving (a shrinking step is marked as an inference, 'probably close to its limit'), how far the latest figure is from your own limit, and where your agent would stop.

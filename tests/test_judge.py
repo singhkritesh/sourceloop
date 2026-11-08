@@ -74,8 +74,8 @@ async def test_every_negotiation_turn_is_judged_and_audited_without_prices():
 async def test_an_inappropriate_turn_drops_the_candidate_and_is_audited(monkeypatch):
     real = BuyerAgent.decide
 
-    def regress(self, last_sup, my_last, rnd):
-        a, p = real(self, last_sup, my_last, rnd)
+    def regress(self, last_sup, my_last, rnd, extra=0):
+        a, p = real(self, last_sup, my_last, rnd, extra)
         return (a, p - D("5")) if (a == "counter" and my_last is not None) else (a, p)   # a buyer that takes back a concession
 
     monkeypatch.setattr(BuyerAgent, "decide", regress)

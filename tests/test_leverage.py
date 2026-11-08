@@ -76,8 +76,9 @@ async def test_off_nothing_changes():
 
 async def test_on_a_finalist_hears_it_before_the_first_counter_and_the_audit_names_no_one():
     rt, st = await _run(True)
-    msgs = [e for e in rt.bus.log if e.type is T.LEVERAGE]
-    assert msgs and all(set(e.payload) <= {"signals", "price_gap_band", "based_on"} and e.from_agent == "buyer" for e in msgs)
+    allmsgs = [e for e in rt.bus.log if e.type is T.LEVERAGE]
+    msgs = [e for e in allmsgs if e.from_agent == "buyer"]
+    assert msgs and all(set(e.payload) <= {"signals", "price_gap_band", "based_on"} for e in allmsgs)
     first_counter = {e.to_agent: e.seq for e in rt.bus.log if e.type is T.COUNTER and e.from_agent == "buyer"}
     assert all(e.seq < first_counter.get(e.to_agent, 10**9) for e in msgs)
     rows = [r for r in await rt.audit.store.read(rt.project_id) if r.action == "leverage_stated"]
@@ -163,12 +164,14 @@ async def test_the_summary_tells_each_side_what_was_said_without_the_rivals_deta
         await w.service.join(p["id"])
     s = (await b.get(f"/projects/{p['id']}/negotiation-summary")).json()
     told = [t for t in s["threads"] if t["leverage"]]
-    assert told and all(x["text"].startswith("Your agent told ") for t in told for x in t["leverage"])
+    assert told and all(x["text"].startswith("Your agent told ") for t in told for x in t["leverage"] if x["by"] == "buyer")
+    assert all(x["text"].startswith(f"{t['name']} told your agent:") for t in told for x in t["leverage"] if x["by"] == "supplier")
     sid = told[0]["supplier_id"]
     async with dbm.session_scope() as db:
         mine = await build(db, await db.get(Project, uuid.UUID(p["id"])), "SUPPLIER", {sid})
     said = mine["threads"][0]["leverage"]
-    assert said and all(x["text"].startswith("The buyer told you:") for x in said)
+    assert said and all(x["text"].startswith("The buyer told you:") for x in said if x["by"] == "buyer")
+    assert all(x["text"].startswith("You told the buyer:") for x in said if x["by"] == "supplier")
     others = [t["name"] for t in s["threads"] if t["supplier_id"] != sid]
     assert not any(n in str(mine) for n in others)
 
@@ -177,3 +180,30 @@ async def test_the_measurement_runs_and_reports_the_floor_check():
     from sourceloop.eval.leverage import measure, render
     m = await measure((42,), 2)
     assert m["runs"] == 2 and m["floor_respected"] is True and "Mean saving" in render(m)
+
+
+async def test_a_supplier_states_only_what_is_true_about_its_own_position_and_never_about_other_buyers():
+    from sourceloop.policy.leverage import SupplierFacts, build_supplier, verify_supplier
+    rt, st = await _run(True)
+    said = [e for e in rt.bus.log if e.type is T.LEVERAGE and e.from_agent.startswith("supplier:")]
+    rows = [r for r in await rt.audit.store.read(rt.project_id) if r.action == "supplier_leverage_stated"]
+    assert len(rows) == len(said)
+    for e in said:
+        sid = e.from_agent.split(":", 1)[1]
+        m = rt.supplier(sid).mandate
+        sigs = set(e.payload["signals"])
+        assert sigs <= {"CAPACITY_TIGHT", "FASTER_THAN_ASKED", "STRONG_RECORD"} and e.payload["price_gap_band"] is None and e.to_agent == "buyer"
+        if "CAPACITY_TIGHT" in sigs:
+            assert m.max_capacity_units <= rt.need.volume_units * 2
+        if "FASTER_THAN_ASKED" in sigs:
+            assert m.lead_time_weeks < rt.need.max_lead_time_weeks
+    for r in rows:
+        assert len(r.evidence[0]["basis_hash"]) == 64 and not (set(r.evidence[0]) & {"price", "unit_price", "others"})
+    # the rule itself: a claim the facts do not support is refused, a true one is not
+    facts = SupplierFacts(volume_units=100, capacity_units=1000, lead_weeks=6, asked_lead_weeks=6, delay_p=0.3)
+    assert build_supplier(facts) is None
+    tight = SupplierFacts(volume_units=600, capacity_units=1000, lead_weeks=4, asked_lead_weeks=6, delay_p=0.02)
+    stmt = build_supplier(tight)
+    assert stmt and set(stmt.signals) == {"CAPACITY_TIGHT", "FASTER_THAN_ASKED", "STRONG_RECORD"}
+    assert verify_supplier(stmt, tight) == []
+    assert set(verify_supplier(stmt, facts)) == {"L_UNTRUE:CAPACITY_TIGHT", "L_UNTRUE:FASTER_THAN_ASKED", "L_UNTRUE:STRONG_RECORD"}

@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sourceloop.agents.common import par
 from sourceloop.agents.supplier.agent import SupplierProfile
+from sourceloop.api import governance as G
 from sourceloop.api import security
 from sourceloop.api.broker import Broker
 from sourceloop.api.config import Settings
@@ -274,7 +275,15 @@ class ProjectService:
         spec = await build_spec_from_config(cfg, number, scenario, need_index, seed, need_overrides=need_fields, extra_watchlist=wl_rows,
                                             baseline=functools.partial(self._baseline, (number, scenario, need_index, seed,
                                                                                          dumps(need_fields), wl_sig, dumps(pins))))
-        spec.supplier_tool_limits, spec.org_pins = sup_limits, pins
+        spec.supplier_tool_limits = sup_limits
+        pins = dict(pins)   # + the organizations' own limits (mandates): resolved now for a new project, replayed exactly for a rebuild or restore
+        if "mandates" not in pins and org_pins is None:
+            pins["mandates"] = await G.resolve_mandate_pins(db, buyer_org_id)
+        try:
+            G.apply_mandates(spec, *(await G.load_mandates(db, pins.get("mandates"))))
+        except G.MandateInvalid:
+            raise ApiError(409, "ORG_MANDATE_INVALID", "an organization's recorded limits no longer pass the checks; its admin must fix them") from None
+        spec.org_pins = pins
         if spec.run.supplier_acceptance and not self.settings.demo_role_login:  # only a supplier whose organization has a user can be asked; the others stay agent-only (audited)
             with_users = select(Supplier.id).join(User, User.org_id == Supplier.org_id).where(User.role == RoleEnum.SUPPLIER)
             spec.run = dataclasses.replace(spec.run, supplier_users=frozenset((await db.execute(with_users)).scalars()))
@@ -294,6 +303,9 @@ class ProjectService:
         cap = min(cfg.llm.tokens_per_project, token_cap) if token_cap else cfg.llm.tokens_per_project
         spec.llm_cfg = base.model_copy(update={"tokens_per_project": max(1000, min(base.tokens_per_project, cap))})
         vis, full = registry(seed)
+        off = await G.inactive_supplier_ids(db)   # a pending or suspended supplier organization is not found, quoted or awarded
+        if off:
+            spec.supplier_pool = (spec.supplier_pool if spec.supplier_pool is not None else frozenset(x.id for x in vis.suppliers)) - off
         clock: Clock = FixedClock() if mode == "replay" else SystemClock()  # replay => deterministic chain
         audit = AuditLog(audit_store or self.store, clock)
         try:
@@ -307,6 +319,8 @@ class ProjectService:
                              need_fields: dict[str, Any] | None = None) -> Project:
         await self._check_quota(db, p)
         self._check_capacity()
+        if (await db.execute(select(Organization.status).where(Organization.id == p.org_id))).scalar_one_or_none() != G.ACTIVE:
+            raise ApiError(403, "ORG_NOT_ACTIVE", "your organization is not active; SBN must verify it (or lift its suspension) before projects can start")
         eff = await self.effective_settings(db)
         mode = eff["llm_mode"]
         if mode not in ("replay", "live"):
@@ -665,7 +679,8 @@ class ProjectService:
                     s.add(Offer(project_id=h.pid, supplier_id=sid, round=int(env.payload["round"]),
                                 side="supplier" if sup_side else "buyer", unit_price=Decimal(str(env.payload["unit_price"])),
                                 lead_time_weeks=int(env.payload["lead_time_weeks"]),
-                                terms={"capacity_units": env.payload.get("capacity_units"), "note": env.payload.get("note", "")},
+                                terms={"capacity_units": env.payload.get("capacity_units"), "note": env.payload.get("note", ""),
+                                       **({"payment_days": env.payload["payment_days"]} if env.payload.get("payment_days") is not None else {})},
                                 message_id=env.id))
                     rounds[sid] = max(rounds.get(sid, 0), int(env.payload["round"]))
             mem_approvals = list(rt.approvals.all(str(h.pid)))

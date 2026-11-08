@@ -463,3 +463,14 @@ h4 { font-size: 11.5px; letter-spacing: .08em; }
   .agents-table td .select, .agents-table td .input { width: 100% !important; }
   .page-head > :first-child { flex: 1 1 100%; }
 }
+.neg-notes { margin: 6px 0 10px; display: grid; gap: 4px; }
+.neg-notes li { font-size: 12.5px; padding: 4px 10px; border-radius: 8px; background: var(--surface-2); border-left: 3px solid var(--border); }
+.neg-notes li.sup { border-left-color: var(--supplier); }
+.neg-notes li.buy { border-left-color: var(--accent, var(--border)); }
+.neg-list, .neg-notes { max-height: none; overflow: visible; }   /* the generic .plain-list scrolls at 360px; a conversation must show every round */
+.neg-thread > .callout, .neg-thread > .row { margin-top: 8px; }
+.neg-said { font-style: italic; font-size: 14px; line-height: 1.45; margin-bottom: 4px; }
+.neg-standing { margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--border); border-radius: 10px; }
+.neg-standing .plain-list { max-height: none; overflow: visible; gap: 4px; margin-top: 6px; }
+.neg-standing .ins { font-size: 13px; }
+.neg-standing .ins.stop { font-weight: 500; }

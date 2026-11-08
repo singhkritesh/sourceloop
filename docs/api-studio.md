@@ -92,3 +92,10 @@ Fields were deliberately NOT removed: published versions are immutable and hash-
 strict schema would make existing versions unloadable.
 * Restart: replay-mode projects are rebuilt from their pinned version by deterministic replay and verified against the stored audit chain (see README); only what cannot be
   reproduced is marked `STOPPED` (outcome `FAILED`, reason `RESTART_LOST_RUNTIME`) and must be re-created. Either way the project keeps its pinned version row.
+
+
+### Negotiation pacing and spoken messages (workflow.negotiation)
+
+`min_rounds` (no acceptance before that round), `concession` and `supplier_concession` (share of the remaining gap a steady counter closes), `patience` (1 to 3: how back-loaded each side's acceptable price is), `min_step_pct` (smallest move per counter, now applied to both sides' mandates), `llm_notes` (the model writes what each agent says; every number in the text is checked). All are read from the project's pinned config version. Live installs default to max 6 rounds, min 3, concessions 0.22, patience 2, step 0.25.
+
+`trade_terms` (live default on) lets the agents trade delivery time and payment term inside the rounds: a supplier offers a lower price for up to `max_extra_weeks` more weeks of delivery (never beyond what the buyer said it can take), a buyer offers to pay in `early_pay_days` instead of `payment_base_days` for a smaller move on price. The figures that price these trades are ASSUMPTIONS, not measured facts, and each agent gets only its own: `lead_saving_pct` (what a week saves the supplier), `lead_cost_pct` (what a week costs the buyer), `supplier_rate_pct` (the supplier's yearly cost of money) and, for the buyer, `workflow.financing_rate_pct`. All hard limits are still checked on the real price and delivery time. An agreed term is the term the award screen and the contract start from.

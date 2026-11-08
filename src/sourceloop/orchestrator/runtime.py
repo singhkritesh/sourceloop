@@ -37,7 +37,14 @@ from sourceloop.policy.bank import BankCheck
 from sourceloop.policy.bank import check as bank_check
 from sourceloop.policy.engine import Action
 from sourceloop.policy.judge import Level, Turn, Verdict, combine, judge, turn_lines
-from sourceloop.policy.leverage import Quote, Statement, verify
+from sourceloop.policy.leverage import (
+    Quote,
+    Statement,
+    SupplierFacts,
+    build_supplier,
+    verify,
+    verify_supplier,
+)
 from sourceloop.policy.leverage import build as build_leverage
 from sourceloop.policy.mandates import BuyerMandate, SupplierMandate, overlap
 from sourceloop.policy.terms import term_options
@@ -89,6 +96,8 @@ class RunConfig:
     supplier_acceptance: bool = False  # Studio workflow.checkpoints.supplier_acceptance: the awarded supplier's user confirms the final terms
     supplier_users: frozenset[str] | None = None  # suppliers whose organization has a user account (None = not known); only those can be asked
     need_autonomy: int = 1  # Studio workflow.autonomy[NEED]; >= 3 ("act then report") auto-confirms the requirement (audited)
+    llm_notes: bool = True  # Studio workflow.negotiation.llm_notes: in a LIVE run the model writes what each agent says with its move (display only)
+    min_rounds: int = 1     # Studio workflow.negotiation.min_rounds: no acceptance before this round (see BuyerAgent.min_accept_round)
     llm_moves: bool = True  # Studio workflow.negotiation.llm_moves: in a LIVE run the agents' moves are chosen by the model from the code's menu
     judge_llm: bool = False  # Studio workflow.negotiation.judge_llm: ask the reviewer model too (it can only add a concern)
     batched_async: bool = False  # Studio workflow.checkpoints.batched_async: requirement confirmation does not block discovery
@@ -502,7 +511,7 @@ class RunExecutor:
         if rt.cfg.payment_term_options:  # price per payment term, built by code and kept inside both sides' own limits
             for r in st.ranking:
                 m = rt.supplier(r["supplier"]).mandate
-                r["terms"] = term_options(Decimal(r["price"]), rt.cfg.payment_base_days, rt.cfg.financing_rate_pct,
+                r["terms"] = term_options(Decimal(r["price"]), int(st.deals[r["supplier"]].get("negotiated_days", rt.cfg.payment_base_days)), rt.cfg.financing_rate_pct,
                                           supplier_floor=m.min_unit_price, buyer_max=rt.buyer_mandate.max_unit_price)
         rule_best = ranked[0].supplier_id
         best, adv = rule_best, None
@@ -600,10 +609,34 @@ class RunExecutor:
         if isinstance(r[f"supplier:{sid}"], Rejected):
             await self._audit("leverage_not_delivered", rule_id=r[f"supplier:{sid}"].rule_id or r[f"supplier:{sid}"].code, evidence=[{"supplier": sid}], outcome="DROPPED")
 
+    async def _supplier_leverage(self, x: Evaluated) -> None:
+        """What this supplier may truthfully say about ITS OWN position (capacity, lead time, delivery record). Built from the supplier's own facts, checked
+        again by code, audited BEFORE it is delivered; a supplier has no view of other buyers, so it never speaks of them."""
+        rt, sid = self.rt, x.supplier_id
+        if not rt.cfg.leverage:
+            return
+        m = rt.supplier(sid).mandate
+        facts = SupplierFacts(rt.need.volume_units, m.max_capacity_units, m.lead_time_weeks, rt.need.max_lead_time_weeks, x.delay_probability)
+        stmt = build_supplier(facts)
+        if stmt is None:
+            return
+        bad = verify_supplier(stmt, facts)
+        if bad:
+            await self._audit("supplier_leverage_blocked", rule_id=bad[0], evidence=[{"supplier": sid, "codes": bad}], outcome="BLOCKED")
+            return
+        payload = {"signals": list(stmt.signals), "price_gap_band": None, "based_on": 0}
+        await self._audit("supplier_leverage_stated", outcome="STATED", evidence=[{"supplier": sid, **payload, "basis_hash": stmt.basis_hash}])
+        r = await rt.suppliers[sid].agent.channel.send(T.LEVERAGE, "buyer", payload)
+        if isinstance(r, Rejected):
+            await self._audit("leverage_not_delivered", rule_id=r.rule_id or r.code, evidence=[{"supplier": sid}], outcome="DROPPED")
+            return
+        rt.buyer.supplier_pressure[sid] = tuple(stmt.signals)
+
     async def _negotiate(self, x: Evaluated, stated: Statement | None = None) -> dict[str, Any] | None:
         rt, sid = self.rt, x.supplier_id
         if stated is not None:
             await self._state_leverage(sid, stated)
+        await self._supplier_leverage(x)
         last: Envelope = x.offer
         my_last: Decimal | None = None
         sup_prev: Decimal = Decimal(str(last.payload["unit_price"]))
@@ -614,7 +647,8 @@ class RunExecutor:
 
         for rnd in range(1, cap + 1):
             sup_price = Decimal(str(last.payload["unit_price"]))
-            action, price = await rt.buyer.deliberate(sid, sup_price, my_last, rnd, (f"The supplier's delivery-delay risk is {x.delay_probability:.0%}.",))
+            action, price = await rt.buyer.deliberate(sid, sup_price, my_last, rnd, (f"The supplier's delivery-delay risk is {x.delay_probability:.0%}.",),
+                                                      lead=int(last.payload["lead_time_weeks"]))
             if action == "accept":
                 if (await self._judged(sid, turn("buyer", "accept", rnd, sup_price, my_last, sup_price))).level is Level.INAPPROPRIATE:
                     await self._judge_stop(sid)
@@ -658,7 +692,8 @@ class RunExecutor:
 
     @staticmethod
     def _deal(msg: Envelope) -> dict[str, Any]:
-        return {"msg": msg, "price": msg.payload["unit_price"], "lead": msg.payload["lead_time_weeks"], "capacity": msg.payload["capacity_units"]}
+        return {"msg": msg, "price": msg.payload["unit_price"], "lead": msg.payload["lead_time_weeks"], "capacity": msg.payload["capacity_units"],
+                **({"negotiated_days": msg.payload["payment_days"]} if msg.payload.get("payment_days") is not None else {})}
 
     async def _apply_payment_term(self, a: Approval) -> None:
         """The buyer's pick of a payment term at the award. Only a term the code offered for the awarded supplier is applied; anything else keeps the
@@ -666,9 +701,13 @@ class RunExecutor:
         rt, st = self.rt, self.st
         sid = st.awarded
         deal = st.deals[sid] if sid else None
-        if deal is None or not rt.cfg.payment_term_options:
+        if deal is None:
             return
-        deal["payment_days"] = rt.cfg.payment_base_days
+        if "negotiated_days" in deal:   # a term the two agents agreed in the rounds is the term the price was quoted at
+            deal["payment_days"] = deal["negotiated_days"]
+        if not rt.cfg.payment_term_options:
+            return
+        deal["payment_days"] = deal.get("negotiated_days", rt.cfg.payment_base_days)
         want = a.edit.get("payment_days") if a.status is AS.EDITED else None
         if want is None:
             return

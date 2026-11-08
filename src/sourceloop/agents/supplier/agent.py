@@ -9,7 +9,9 @@ from decimal import Decimal
 
 from sourceloop.agents.common import contracts as K
 from sourceloop.agents.common.deliberate import Deliberator, Move, Pick, RuleDeliberator
+from sourceloop.agents.common.narrate import Narrator, number_forms
 from sourceloop.agents.common.tools import ToolRunner, TurnGuard
+from sourceloop.agents.common.trade import Trade, lead_trade_price, supplier_reservation
 from sourceloop.bus.bus import AgentChannel, SendResult
 from sourceloop.bus.messages import Envelope
 from sourceloop.data.enums import MessageTypeEnum as T
@@ -50,9 +52,31 @@ class SupplierAgent:
     _chased: int = 0
     _open_rfq: Envelope | None = None
     pressure: dict = field(default_factory=dict)  # what the buyer said about competing offers (closed signals and a rounded band), if anything
+    narrator: Narrator | None = None         # None = no spoken note (replay, tests)
+    patience: Decimal = Decimal(1)          # 1 = the lowest acceptable price falls steadily with the rounds; higher = holds out longer early, gives more late
+    concession: Decimal = Decimal("0.5")    # the share of the remaining gap a steady counter closes (0.5 = the midpoint)
+    min_step_pct: Decimal = Decimal("0")     # the supplier's own mandate value: the smallest move the platform lets a counter make
+    trade: Trade = field(default_factory=Trade)   # off unless the Studio switches it on (workflow.negotiation.trade_terms)
+    max_lead: int | None = None              # the longest delivery time the buyer said it can take (from its invitation)
+    _lead0: int = 0                          # the delivery time of the first quote
+    _traded: bool = False                    # a longer delivery time has been proposed once already
+    min_accept_round: int = 1                # keeps talking until this round unless the buyer already meets its opening price or it has nothing more to give
 
     def _guard(self) -> TurnGuard:
         return TurnGuard(max_calls=self.max_tool_calls)
+
+    async def _speak(self, rnd: int, m: Move, buyer_price: Decimal | None, last: Decimal | None) -> dict[str, str]:
+        """What the supplier says with this move. Only facts already public between the two sides go in: never its floor, cost or margin."""
+        if self.narrator is None:
+            return {}
+        gap = ((buyer_price - m.price) / buyer_price * 100).quantize(Decimal("0.1")) if (m.price is not None and buyer_price) else None
+        facts = (f"This is round {rnd} of {self.max_rounds}.",
+                 f"The buyer's latest counter is {buyer_price}." if buyer_price is not None else "You are opening the quote.",
+                 f"Your previous price was {last}." if last is not None else "You have not quoted yet.",
+                 f"Your delivery time is {m.lead_weeks or self._lead} weeks.", f"What you are about to do: {m.text}",
+                 *((f"After this move the two prices are {abs(gap)}% apart.",) if gap is not None else ()), *self._pressure_line())
+        text = await self.narrator.say(f"supplier:{self.supplier_id}", rnd, m, facts, number_forms(rnd, self.max_rounds, buyer_price, last, m.price, gap and abs(gap), self._lead, m.lead_weeks, 100))
+        return {"note": text} if text else {}
 
     @property
     def id(self) -> str:
@@ -60,6 +84,7 @@ class SupplierAgent:
 
     # ---------- discovery ----------
     async def on_invite(self, env: Envelope) -> SendResult:
+        self.max_lead = int(env.payload["max_lead_time_weeks"])
         cap = await self.tools.call(K.CAPACITY, K.CapacityIn(volume_units=int(env.payload["volume_units"]),
                                                              target_lead_time_weeks=int(env.payload["max_lead_time_weeks"])),
                                   guard=self._guard())
@@ -104,54 +129,76 @@ class SupplierAgent:
         if not (q.ok and q.value):
             return await self.channel.send(T.REJECT, "buyer", {"reason_code": "NO_QUOTE"}, in_reply_to=env.id)
         self._ladder, self._capacity, self._lead = q.value.ladder, q.value.capacity_units, q.value.lead_time_weeks
+        self._lead0 = self._lead
         price = self._ladder[0]
         if self.profile.attempt_below_floor:
             price = (self.unit_floor * Decimal("0.9")).quantize(Q4)
         self._last_price = price
+        note = await self._speak(1, Move("OPEN", "offer", price, f"Open with a quote of {price} per unit and {self._lead} weeks delivery."), None, None)
         return await self.channel.send(T.OFFER, "buyer", {"round": 1, "unit_price": str(price), "lead_time_weeks": self._lead,
-                                                          "capacity_units": self._capacity}, in_reply_to=env.id)
+                                                          "capacity_units": self._capacity, **note}, in_reply_to=env.id)
 
     def _reservation(self, rnd: int) -> Decimal:
         """Lowest price this supplier accepts in round `rnd`: decays from opening to floor, never below floor."""
         opening = self._ladder[0]
-        frac = Decimal(min(rnd, self.max_rounds)) / Decimal(max(self.max_rounds, 1))
+        frac = (Decimal(min(rnd, self.max_rounds)) / Decimal(max(self.max_rounds, 1))) ** self.patience
         conc = Decimal("0.5") if self.profile.stubborn else Decimal("1")
         return max(self.unit_floor, (opening - (opening - self.unit_floor) * frac * conc).quantize(Q4))
 
-    def _counter_moves(self, buyer_price: Decimal, rnd: int) -> list[Move]:
-        """The legal moves for this supplier, the rule-based one FIRST. Every counter price is at or above the supplier's own floor and below
-        its previous price; accepting is only offered at or above the floor."""
+    def _counter_moves(self, buyer_price: Decimal, rnd: int, days: int | None = None) -> list[Move]:
+        """The legal moves for this supplier, the rule-based one FIRST. Every counter is at or above the supplier's own floor, below its previous price,
+        and moves at least the minimum step (the platform refuses a smaller one), so nothing on the menu can be blocked. When no counter is left that
+        moves enough, the way to close is to accept (or to walk if the buyer's price is below the floor). Accepting is only offered early when the
+        buyer already meets the opening price, the buyer's counter is not below the supplier's own last price, or there is nothing left to give."""
         last = self._last_price if self._last_price is not None else self._ladder[0]
-        out: list[Move] = []
-        if buyer_price >= self._reservation(rnd):
-            out.append(Move("ACCEPT", "accept", buyer_price, f"Accept the buyer's counter of {buyer_price}."))
-        elif rnd >= self.max_rounds or last <= self.unit_floor:
-            out.append(Move("WALK", "walk", None, "End the negotiation without a deal."))
-        else:
-            target = max(self.unit_floor, ((last + buyer_price) / 2).quantize(Q4))
-            if target >= last:
-                target = self._reservation(rnd)
-            out.append(Move("COUNTER_STEADY", "counter", target, f"Counter at {target}, the planned step towards the buyer."))
+        floor = self.unit_floor
+        can_accept = rnd >= self.min_accept_round or buyer_price >= self._ladder[0] or buyer_price >= last or last <= floor or rnd >= self.max_rounds
 
-        def add(m: Move) -> None:
-            if all((m.kind, m.price) != (o.kind, o.price) for o in out):
-                out.append(m)
-        if buyer_price >= self.unit_floor:
-            add(Move("ACCEPT", "accept", buyer_price, f"Accept the buyer's counter of {buyer_price}."))
-        if rnd < self.max_rounds and last > self.unit_floor:
-            steady = out[0].price if out[0].kind == "counter" and out[0].price is not None else self._reservation(rnd)
-            firm = max(self.unit_floor, ((last + steady) / 2).quantize(Q4))
-            generous = max(self.unit_floor, ((steady + buyer_price) / 2).quantize(Q4))
-            for lab, pr, txt in (("COUNTER_FIRM", firm, "a firm counter that gives up little"), ("COUNTER_GENEROUS", generous, "a counter that moves further towards the buyer")):
-                if self.unit_floor <= pr < last:
-                    add(Move(lab, "counter", pr, f"Counter at {pr}: {txt}."))
+        def step_ok(pr: Decimal) -> bool:
+            return last > 0 and abs(pr - last) / last * 100 >= self.min_step_pct
+        accept = Move("ACCEPT", "accept", buyer_price, f"Accept the buyer's counter of {buyer_price}.")
+        walk = Move("WALK", "walk", None, "End the negotiation without a deal.")
+        c = self.concession
+        steady = max(floor, (last - (last - buyer_price) * c).quantize(Q4))
+        if steady >= last:
+            steady = self._reservation(rnd)
+        firm = max(floor, ((last + steady) / 2).quantize(Q4))
+        generous = max(floor, (last - (last - buyer_price) * min(Decimal(1), c * Decimal("1.6"))).quantize(Q4))
+        counters: list[Move] = []
+        if rnd < self.max_rounds and last > floor:
+            for lab, pr, txt in (("COUNTER_STEADY", steady, "the planned step towards the buyer"), ("COUNTER_FIRM", firm, "a firm counter that gives up little"),
+                                 ("COUNTER_GENEROUS", generous, "a counter that moves further towards the buyer")):
+                if floor <= pr < last and pr >= buyer_price and step_ok(pr) and all(pr != c.price for c in counters):
+                    counters.append(Move(lab, "counter", pr, f"Counter at {pr}: {txt}."))
+        out: list[Move] = []
+        if buyer_price >= supplier_reservation(self._reservation(rnd), floor, self.trade, days) and can_accept:
+            out.append(accept)
+        elif rnd >= self.max_rounds or last <= floor:
+            out.append(walk)
+        elif counters:
+            out.append(counters.pop(0))
+        else:   # nothing left that moves enough: close the gap by accepting, or end it when the buyer is below the floor
+            out.append(accept if buyer_price >= floor else walk)
+        # accepting is an alternative only when nothing meaningful is left to trade (last round, nothing above the floor to give, or no counter that moves
+        # enough); the supplier's own schedule decides the rest, so a chooser cannot close early at a price that leaves its margin on the table
+        if accept not in out and buyer_price >= floor and (rnd >= self.max_rounds or last <= floor or (not counters and out[0].kind != "counter")):
+            out.append(accept)
+        out.extend(c for c in counters if all((c.kind, c.price) != (o.kind, o.price) for o in out))
+        if (self.trade.enabled and out[0].kind == "counter" and out[0].lead_weeks is None and not self._traded and self.max_lead is not None
+                and self._lead0 < self.max_lead):   # trade time for price: a longer delivery (never beyond what the buyer said it can take) for a lower price
+            k = min(self.trade.max_extra_weeks, self.max_lead - self._lead0)
+            lp = lead_trade_price(out[0].price, floor, buyer_price, last, self.trade, k) if out[0].price is not None else None
+            if lp is not None and step_ok(lp) and all(lp != m.price for m in out):
+                lt = Move("COUNTER_LEAD_TRADE", "counter", lp, f"Counter at {lp} if the buyer accepts delivery in {self._lead0 + k} weeks instead of {self._lead0}.", lead_weeks=self._lead0 + k)
+                # once the first price steps are made and the buyer is still clearly lower, the supplier tries time for price before it gives up more margin
+                out.insert(0 if (not self._traded and rnd >= 2 and (last - buyer_price) / last * 100 >= 2) else 1, lt)
         if self._strong_pressure() and out[0].kind == "counter":  # a clear price gap against a rival moves the planned counter towards the buyer, never below the floor
             gen = next((m for m in out if m.label == "COUNTER_GENEROUS"), None)
             if gen is not None:
                 out.remove(gen)
                 out.insert(0, gen)
         if out[0].kind != "walk":
-            add(Move("WALK", "walk", None, "End the negotiation without a deal."))
+            out.append(walk)
         return out
 
     def _strong_pressure(self) -> bool:
@@ -169,21 +216,30 @@ class SupplierAgent:
         rnd = int(env.payload["round"])
         buyer_price = Decimal(str(env.payload["unit_price"]))
         last = self._last_price if self._last_price is not None else self._ladder[0]
-        moves = self._counter_moves(buyer_price, rnd)
+        days = env.payload.get("payment_days")
+        if int(env.payload["lead_time_weeks"]) < self._lead:   # the buyer keeps the delivery time it asked for: go back to it (never faster than this supplier's own first quote)
+            self._lead = max(self._lead0, int(env.payload["lead_time_weeks"]))
+        moves = self._counter_moves(buyer_price, rnd, days)
         situation = (f"You are the supplier. Round {rnd} of {self.max_rounds}.",
                      f"The buyer's counter is {buyer_price}; your own previous price was {last}; your floor is {self.unit_floor}.",
                      f"The buyer's counter is {((buyer_price - self.unit_floor) / self.unit_floor * 100).quantize(Decimal('0.1'))}% above your floor.",
-                     *self._pressure_line())
+                     *self._pressure_line(),
+                     *(("A longer delivery time costs you less than a lower price: one of the options lowers your price in return for more weeks, which spares your margin.",)
+                       if any(m.lead_weeks for m in moves) else ()),
+                     *((f"The buyer offers to pay in {days} days instead of {self.trade.base_days}, so the cash reaches you sooner.",) if days is not None and days < self.trade.base_days else ()))
         pick = await self.deliberator.pick(f"supplier:{self.supplier_id}", self.supplier_id, rnd, situation, moves)
         self.last_pick = pick
         m = moves[pick.index]
+        note = await self._speak(rnd + 1 if m.kind == "counter" else rnd, m, buyer_price, last)
         if m.kind == "accept":
-            return await self.channel.send(T.ACCEPT, "buyer", {"offer_id": str(env.id)}, in_reply_to=env.id)
+            return await self.channel.send(T.ACCEPT, "buyer", {"offer_id": str(env.id), **note}, in_reply_to=env.id)
         if m.kind == "walk" or m.price is None:
-            return await self.channel.send(T.REJECT, "buyer", {"reason_code": "NO_AGREEMENT"}, in_reply_to=env.id)
+            return await self.channel.send(T.REJECT, "buyer", {"reason_code": "NO_AGREEMENT", **note}, in_reply_to=env.id)
         self._last_price = m.price
+        if m.lead_weeks is not None:
+            self._lead, self._traded = m.lead_weeks, True
         return await self.channel.send(T.COUNTER, "buyer", {"round": rnd + 1, "unit_price": str(m.price), "lead_time_weeks": self._lead,
-                                                            "capacity_units": self._capacity}, in_reply_to=env.id)
+                                                            "capacity_units": self._capacity, **({"payment_days": days} if days is not None else {}), **note}, in_reply_to=env.id)
 
     # ---------- contracting ----------
     async def on_contract_draft(self, env: Envelope) -> list[SendResult]:

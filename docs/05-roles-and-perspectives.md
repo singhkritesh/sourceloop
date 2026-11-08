@@ -64,6 +64,24 @@ Routes under `/org` (own organization; `?org_id=` for `SUPER_ADMIN`/`EVALUATOR`,
 SBN (`SUPER_ADMIN`): `GET /admin/orgs`, `POST /admin/orgs` (creates an organization and its first admin), `POST /admin/staff`
 (`EVALUATOR`, `DESIGNER`, `SUPER_ADMIN`). `EVALUATOR` may read the organization list.
 
+## How SBN and the organizations behave
+
+**SBN is a neutral operator.** It admits and verifies organizations, publishes the rules (Studio and code invariants), watches conduct and can suspend. It never sees or sets an organization's limits.
+
+| Step | Who | What happens |
+|---|---|---|
+| Create | SBN super admin | Organization + first admin (one-time password) are created. Status **PENDING**: its users can sign in, declare, sign limits and add people; no project starts and a supplier is not found. |
+| Declare | Org admin | Registered legal name and authorised signatory (`PUT /org/identity`), self-reported until verified. |
+| Sign limits | Org admin | Buyer: highest price and target price as % of the market index, countries never bought from. Supplier: lowest margin accepted. `PUT /org/mandate` creates a signed immutable version. |
+| Verify | SBN super admin | `POST /admin/orgs/{id}/verify`: all three present, legal name compared with the sanctions lists. A similar name stays pending. Status **ACTIVE**. |
+| Operate | Both | Projects pin the limits versions in force when they start; later edits apply to new projects only. |
+| Watch | SBN | `GET /admin/console`: status, declared identity, limits version, conduct points per organization (flagged judge turns, inappropriate = 2). Levels are set by SBN. |
+| Suspend / reinstate | SBN super admin | Always a person's decision with a written reason (≥10 chars), recorded on the organization's chain. Suspended: no new projects, agents not used, edits blocked, people can still read. |
+
+Who can read the limits: only the organization's own admin. SBN super admin and evaluator see that a version exists (number, date, signed), never the values (`tests/test_governance.py`). Demo caveat: an organization with no signed limits runs on the scenario's generated defaults; the two role-picker suppliers and the demo buyer are active from the start.
+
+Roadmap, not built: invitation links instead of one-time passwords, requester/approver split and approval limits by value, delegates, supplier opt-in by category or buyer, approved/blocked supplier lists, disputes with a freeze.
+
 ## Demo logins (from `python -m sourceloop.seed`, shown once)
 
 `superadmin@` (SBN), `buyeradmin@` (Acme's organization admin), `supplier1admin@` / `supplier2admin@` (supplier organization admins),

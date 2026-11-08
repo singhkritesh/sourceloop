@@ -17,7 +17,8 @@ export function NegotiationSummaryView({ s }: { s: Summary }) {
           {s.deal.signed && <>{' · '}signed</>}
         </div></div>
       )}
-      {s.your_limits && <p className="muted">Your own limits: target <b className="num">{s.your_limits.target_unit_price}</b>, highest <b className="num">{s.your_limits.highest_unit_price}</b>. Suppliers never see these.</p>}
+      {s.your_limits?.lowest_unit_price && <p className="muted">Your own floor: <b className="num">{s.your_limits.lowest_unit_price}</b>. The buyer never sees it.</p>}
+      {s.your_limits?.highest_unit_price && <p className="muted">Your own limits: target <b className="num">{s.your_limits.target_unit_price}</b>, highest <b className="num">{s.your_limits.highest_unit_price}</b>. Suppliers never see these.</p>}
       {s.threads.length === 0 && <span className="muted">No quotes were exchanged yet.</span>}
       {s.threads.map((t) => (
         <details key={t.supplier_id} open={s.threads.length === 1}>

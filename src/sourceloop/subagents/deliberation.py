@@ -20,7 +20,7 @@ from sourceloop.llm.prompts_default import (
 )
 
 MIN_MASS = 0.5         # the model must put at least half its probability on the listed options
-MIN_CONFIDENCE = 0.25  # and not be close to a coin flip between all of them
+MIN_CONFIDENCE = 0.10  # and not be a coin flip between all of them (every option is legal, so the model's own pick may stand)
 Sink = Callable[[dict[str, Any]], Awaitable[None]]
 
 

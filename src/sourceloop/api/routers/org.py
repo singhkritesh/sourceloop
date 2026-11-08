@@ -77,7 +77,7 @@ async def get_org(org_id: uuid.UUID | None = Query(None), p: Principal = Depends
     org = await target_org(db, p, org_id)
     n = (await db.execute(select(func.count()).select_from(User).where(User.org_id == org.id))).scalar_one()
     return {"id": str(org.id), "name": org.name, "kind": org.kind.value, "users": n, "override_version": org.override_version,
-            "roles": [r.value for r in ROLES_BY_KIND.get(org.kind.value, ())]}
+            "status": org.status, "mandate_version": org.mandate_version, "roles": [r.value for r in ROLES_BY_KIND.get(org.kind.value, ())]}
 
 
 @router.get("/org/users")
@@ -273,7 +273,7 @@ async def list_orgs(p: Principal = Depends(require_role(R.SUPER_ADMIN, R.EVALUAT
     projects = dict((await db.execute(select(Project.buyer_org_id, func.count()).group_by(Project.buyer_org_id))).all())
     rows = (await db.execute(select(Organization).order_by(Organization.kind, Organization.name))).scalars()
     return {"items": [{"id": str(o.id), "name": o.name, "kind": o.kind.value, "users": users.get(o.id, 0), "projects": projects.get(o.id, 0),
-                       "override_version": o.override_version, "platform": o.id == p.org_id} for o in rows]}
+                       "override_version": o.override_version, "platform": o.id == p.org_id, "status": o.status} for o in rows]}
 
 
 class NewOrg(BaseModel):
@@ -293,7 +293,7 @@ async def create_org(body: NewOrg, request: Request, p: Principal = Depends(requ
     if (await db.execute(select(User.id).where(User.email == email))).first():
         raise ApiError(409, "EMAIL_TAKEN", "that email is already registered")
     now = request.app.state.clock.now()
-    org = Organization(id=uuid.uuid4(), name=body.name.strip(), kind=body.kind, created_at=now)
+    org = Organization(id=uuid.uuid4(), name=body.name.strip(), kind=body.kind, status="PENDING", created_at=now)   # SBN verifies it before it can act
     db.add(org)
     await db.flush()
     if body.kind is OrgKindEnum.BUYER:

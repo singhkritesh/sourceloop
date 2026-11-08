@@ -220,7 +220,7 @@ async def test_a_project_pins_the_override_versions_it_was_built_with(w):  # noq
     pin = lambda pid: oa.get(f"/projects/{pid}")  # noqa: E731
     b0 = (await pin(before)).json()["brief"]["org_overrides"]
     b1 = (await pin(after)).json()["brief"]["org_overrides"]
-    assert b0 == {"buyer": None, "suppliers": {}}                                                # built before any override existed
+    assert {k: b0[k] for k in ("buyer", "suppliers")} == {"buyer": None, "suppliers": {}}        # built before any override existed
     assert b1["buyer"]["version"] == 1 and b1["buyer"]["org"] == str(w.orgs["acme"])
     assert set(b1["suppliers"]) == set(w.demo_suppliers[:1]) and b1["suppliers"][w.demo_suppliers[0]]["version"] == 1
     # the buyer's business view of the project never shows the pins
@@ -231,7 +231,7 @@ async def test_a_project_pins_the_override_versions_it_was_built_with(w):  # noq
         pinned = await active_pin(s, w.settings, w.service.studio_lock)
         eff, limits, pins = await w.service._org_layers(s, pinned.cfg, w.orgs["acme"], None)
     assert eff.agents["buyer_lead"].timeout_s == 33 and pinned.cfg.agents["buyer_lead"].timeout_s == 20      # platform config untouched
-    assert limits == {w.demo_suppliers[0]: 6} and pins == b1
+    assert limits == {w.demo_suppliers[0]: 6} and pins == {k: b1[k] for k in ("buyer", "suppliers")}
 
 
 async def test_pinned_versions_survive_a_later_edit_and_a_restart(w):  # noqa: F811

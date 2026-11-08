@@ -71,7 +71,7 @@ export function BuyerOverview({ project, data }: { project: Project; data: Ov })
           <Ladder messages={msgs} names={names} />
         </section>
       )}
-      <Negotiation data={data.negotiation} />
+      <Negotiation data={data.negotiation} pid={project.id} />
       <NegotiationReview turns={data.negotiation_review} names={names} />
       {(data.award || data.contract) && (
         <section className="card pad stack" aria-label="Outcome">

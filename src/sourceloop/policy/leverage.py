@@ -78,3 +78,46 @@ def verify(claimed: Statement, own: Quote, others: list[Quote], paid_before: Dec
 def describe(signals: tuple[str, ...] | list[str], price_gap_band: str | None) -> str:
     parts = [TEXT[s] + (f" ({BAND_TEXT[price_gap_band]})" if s == "PRICE_BELOW" and price_gap_band else "") for s in signals if s in TEXT]
     return "The buyer said: " + "; ".join(parts) + "." if parts else ""
+
+
+# ---- the supplier's side: only its OWN facts (it has no view of other buyers), closed signals, no numbers ----
+CAPACITY_SHARE = Decimal("0.5")      # the order takes at least this share of the supplier's capacity
+STRONG_DELAY_P = 0.05                # a delivery-delay probability at or below this counts as a strong record
+SUPPLIER_TEXT = {
+    "CAPACITY_TIGHT": "this order takes a large share of its capacity",
+    "FASTER_THAN_ASKED": "it can deliver faster than the buyer asked",
+    "STRONG_RECORD": "it has a strong delivery record",
+}
+
+
+@dataclass(frozen=True)
+class SupplierFacts:
+    volume_units: int
+    capacity_units: int
+    lead_weeks: int
+    asked_lead_weeks: int
+    delay_p: float
+
+
+def build_supplier(f: SupplierFacts) -> Statement | None:
+    sig: list[str] = []
+    if f.capacity_units > 0 and Decimal(f.volume_units) / Decimal(f.capacity_units) >= CAPACITY_SHARE:
+        sig.append("CAPACITY_TIGHT")
+    if f.lead_weeks <= f.asked_lead_weeks - MIN_LEAD_GAIN_WEEKS:
+        sig.append("FASTER_THAN_ASKED")
+    if f.delay_p <= STRONG_DELAY_P:
+        sig.append("STRONG_RECORD")
+    if not sig:
+        return None
+    return Statement(tuple(sig), None, 0, sha256_hex(dumps([f.volume_units, f.capacity_units, f.lead_weeks, f.asked_lead_weeks, round(f.delay_p, 4)])))
+
+
+def verify_supplier(claimed: Statement, f: SupplierFacts) -> list[str]:
+    """Codes of every supplier claim the facts do not support (empty = true)."""
+    truth = build_supplier(f)
+    return [f"L_UNTRUE:{s}" for s in claimed.signals if truth is None or s not in truth.signals]
+
+
+def describe_supplier(signals: tuple[str, ...] | list[str]) -> str:
+    parts = [SUPPLIER_TEXT[s] for s in signals if s in SUPPLIER_TEXT]
+    return "The supplier said: " + "; ".join(parts) + "." if parts else ""

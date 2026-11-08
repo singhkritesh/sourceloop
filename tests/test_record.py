@@ -1,4 +1,4 @@
-"""The project record in plain sentences: a buyer reads its whole project, a supplier only its own view, and no number, hash or limit ever appears."""
+"""The project record in plain sentences: a buyer reads its whole project, a supplier only its own view. It says what was offered at each step, never a hash or a limit."""
 import re
 
 from api_support import Api, resolve_all, w  # noqa: F401
@@ -20,7 +20,8 @@ async def test_the_record_is_plain_sentences_for_each_side(w):  # noqa: F811
     assert set(rec["items"][0]) == {"seq", "ts", "who", "what"}
     text = " ".join(i["what"] for i in rec["items"])
     assert "sent an invitation to quote" in text
-    assert not re.search(r"[0-9a-f]{40,}|\d+\.\d{2,}", text)           # no hash, no price
+    assert not re.search(r"[0-9a-f]{40,}", text)                         # no hash
+    assert re.search(r"quoted \d+\.\d{4} per unit, \d+ weeks \(round \d+\)", text)   # what was offered, in words
     s = await w.client("supplier1")
     sup = await s.get(f"/projects/{p['id']}/record")
     assert sup.status_code == 200 and sup.json()["chain"] is None

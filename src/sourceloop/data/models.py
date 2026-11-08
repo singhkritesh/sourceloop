@@ -84,6 +84,11 @@ class Organization(Base):
     kind: Mapped[E.OrgKindEnum] = enum_col(E.OrgKindEnum)
     rating: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)  # supplier-side buyer rating 0..1
     override_version: Mapped[int | None] = mapped_column(Integer, nullable=True)  # ACTIVE org_override version (pointer only; the rows are immutable)
+    status: Mapped[str] = mapped_column(String(20), default="ACTIVE", server_default="ACTIVE")  # PENDING (just created) | ACTIVE | SUSPENDED, see api/governance.py
+    legal_name: Mapped[str | None] = mapped_column(String(200), nullable=True)   # DECLARED by the org admin, checked by SBN
+    signatory: Mapped[str | None] = mapped_column(String(200), nullable=True)    # DECLARED authorised signatory
+    status_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    mandate_version: Mapped[int | None] = mapped_column(Integer, nullable=True)  # ACTIVE org_mandate version (pointer only; the rows are immutable)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 
@@ -97,6 +102,23 @@ class User(Base):
     failed_logins: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+class OrgMandate(Base):
+    """An organization's own limits (buyer: price ceiling and target as a share of the market index, excluded countries; supplier: minimum margin).
+    INSERT-only, versioned and signed by the org's key. A project pins the versions it started with. Only the organization's own admin can read the
+    values; SBN sees that a version exists, never what it says."""
+    __tablename__ = "org_mandate"
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organization.id"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    side: Mapped[str] = mapped_column(String(10))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    signature: Mapped[str] = mapped_column(String(64))
+    note: Mapped[str] = mapped_column(String(300), default="")
+    created_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id"))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    __table_args__ = (UniqueConstraint("org_id", "version", name="uq_org_mandate_version"),)
 
 
 class OrgOverride(Base):
@@ -262,6 +284,8 @@ class AppSetting(Base):
     llm_mode: Mapped[str | None] = mapped_column(String(10), nullable=True)
     token_budget_per_project: Mapped[int | None] = mapped_column(Integer, nullable=True)
     kill_switch: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())  # operators pause every run
+    conduct_warn_at: Mapped[int] = mapped_column(Integer, default=2, server_default="2")      # SBN: flagged judge turns before an org is 'watch'
+    conduct_review_at: Mapped[int] = mapped_column(Integer, default=5, server_default="5")    # SBN: ... before an org is proposed for suspension
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
     __table_args__ = (CheckConstraint("id = 1", name="ck_app_setting_single_row"),)
 
@@ -543,6 +567,19 @@ _TRIGGERS_V3 = [
 ]
 
 
+_TRIGGERS_V4 = [
+    ("org_mandate", "org_mandate_no_update", "BEFORE UPDATE", "", "org_mandate is immutable"),
+    ("org_mandate", "org_mandate_no_delete", "BEFORE DELETE", "", "org_mandate is immutable"),
+]
+
+
+def sqlite_trigger_ddl_v4() -> list[tuple[str, str, str]]:
+    """Triggers added by migration 0013."""
+    return [(t, n, f"CREATE TRIGGER IF NOT EXISTS {n} {when} ON {t} {cond} "
+                   f"BEGIN SELECT RAISE(ABORT, '{msg}'); END")
+            for t, n, when, cond, msg in _TRIGGERS_V4]
+
+
 def sqlite_trigger_ddl_v3() -> list[tuple[str, str, str]]:
     """Triggers added by migration 0006 (kept apart so earlier revisions stay reproducible)."""
     return [(t, n, f"CREATE TRIGGER IF NOT EXISTS {n} {when} ON {t} {cond} "
@@ -570,6 +607,8 @@ for _t, _n, _stmt in sqlite_trigger_ddl_v2():
     event.listen(Base.metadata.tables[_t], "after_create", DDL(_stmt).execute_if(dialect="sqlite"))
 for _t, _n, _stmt in sqlite_trigger_ddl_v3():
     event.listen(Base.metadata.tables[_t], "after_create", DDL(_stmt).execute_if(dialect="sqlite"))
+for _t, _n, _stmt in sqlite_trigger_ddl_v4():
+    event.listen(Base.metadata.tables[_t], "after_create", DDL(_stmt).execute_if(dialect="sqlite"))
 
 
 # ---- PostgreSQL parity (R2-14). UNTESTED LIVE: only the generated DDL is compile-checked in tests (no Postgres in CI).
@@ -588,6 +627,8 @@ _PG_TRIGGERS = [  # (table, name, event, WHEN condition or "", message)
     ("audit_anchor", "audit_anchor_no_delete", "DELETE", "", "audit_anchor is never deleted"),
     ("org_override", "org_override_no_update", "UPDATE", "", "org_override is immutable"),
     ("org_override", "org_override_no_delete", "DELETE", "", "org_override is immutable"),
+    ("org_mandate", "org_mandate_no_update", "UPDATE", "", "org_mandate is immutable"),
+    ("org_mandate", "org_mandate_no_delete", "DELETE", "", "org_mandate is immutable"),
 ]
 
 

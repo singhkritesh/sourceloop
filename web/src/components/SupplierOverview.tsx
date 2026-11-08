@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import type { Project, SupplierOverview as Ov } from '../api/types';
 import { offersToMessages, priceText } from '../lib/offers';
 import { NegotiationReview } from './NegotiationReview';
+import { Conversation } from './Conversation';
 import { Ladder } from './Ladder';
 import { Badge, Empty } from './ui';
 
@@ -34,10 +35,12 @@ export function SupplierOverview({ project, data }: { project: Project; data: Ov
           </>
         )}
       </section>
+      {data.offers.length > 0 && <Conversation projectId={project.id} />}
       <NegotiationReview turns={data.negotiation_review} />
       {data.contract && (
         <section className="card pad stack" aria-label="Contract">
           <h2>Contract</h2>
+          {data.contract.agreed_unit_price && <p>Agreed price <b>{priceText(data.contract.agreed_unit_price)}</b> per unit{data.contract.agreed_lead_time_weeks ? <>, delivered in <b>{data.contract.agreed_lead_time_weeks} weeks</b></> : null}. This is the offer you accepted.</p>}
           <div className="row wrap"><Badge tone={data.contract.signed ? 'ok' : 'info'}>{data.contract.signed ? 'signed' : data.contract.status.toLowerCase()}</Badge><span className="muted">{data.contract.clauses.length} clauses</span></div>
           <div className="chips">{data.contract.clauses.map((c, i) => <span key={i} className="chip">{typeof c === 'string' ? c.replace(/_/g, ' ') : JSON.stringify(c)}</span>)}</div>
         </section>

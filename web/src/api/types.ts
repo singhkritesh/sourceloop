@@ -140,7 +140,7 @@ export interface AgentPerformance { live_model_decisions: boolean; agents: Agent
 export interface TurnReview { supplier_id: string | null; round: number | null; actor: 'buyer' | 'supplier' | 'you'; action: string; level: 'APPROPRIATE' | 'CONCERN' | 'INAPPROPRIATE'; notes: string[] }
 export interface Decision { kind: string; role: string; status: ApprovalStatus; stage: string; resolved_at: string | null; comment: string; supplier_name?: string }
 export interface Milestone { stage: string; at: string }
-export interface ContractView { status: string; signed: boolean; clauses: unknown[]; deviations?: unknown[] }
+export interface ContractView { status: string; signed: boolean; clauses: unknown[]; deviations?: unknown[]; agreed_unit_price?: string; agreed_lead_time_weeks?: number }
 export interface NegStep {
   round: number; by: 'buyer' | 'supplier'; unit_price: string; lead_time_weeks: number;
   move: { chosen: string; source: 'model' | 'rule'; rule: string; confidence: number | null; fallback: string | null } | null;
@@ -165,9 +165,10 @@ export interface ActivityItem {
 export interface ActivitySummary { agent: string; tool: string; calls: number; failed: number; avg_confidence: number; avg_latency_ms: number; tokens: number }
 
 // ---- organization administration
-export interface OrgInfo { id: string; name: string; kind: 'BUYER' | 'SUPPLIER'; users: number; override_version: number | null; roles: Role[] }
+export type OrgStatus = 'PENDING' | 'ACTIVE' | 'SUSPENDED';
+export interface OrgInfo { id: string; name: string; kind: 'BUYER' | 'SUPPLIER'; users: number; override_version: number | null; roles: Role[]; status: OrgStatus; mandate_version: number | null }
 export interface OrgUser { id: string; email: string; role: Role; disabled: boolean; locked: boolean; created_at: string }
-export interface OrgSummary { id: string; name: string; kind: 'BUYER' | 'SUPPLIER'; users: number; projects: number; override_version: number | null; platform: boolean }
+export interface OrgSummary { id: string; name: string; kind: 'BUYER' | 'SUPPLIER'; users: number; projects: number; override_version: number | null; platform: boolean; status: OrgStatus }
 export interface AgentEditable { timeout_s: number; max_tool_calls: number | null; lead: boolean; model_override: { provider: string; model: string } | null }
 export interface OverrideSpec { schema_version?: number; agents?: Record<string, { timeout_s?: number; max_tool_calls?: number; model_override?: { provider: string; model: string } }>; prompts?: Record<string, { body: string }> }
 export interface OverridesView {
@@ -178,3 +179,18 @@ export interface OverridesView {
 
 /** The audit trail in plain sentences (GET /projects/{id}/record). `chain` is null for a supplier, whose view is its own part of it. */
 export interface ProjectRecord { items: { seq: number; ts: string; who: string; what: string }[]; next_after_seq: number; chain: { valid: boolean; events: number } | null }
+
+export interface MandateView {
+  kind: 'BUYER' | 'SUPPLIER'; status: OrgStatus; active_version: number | null; visible: boolean;
+  versions: { version: number; note: string; created_at: string; created_by: string; signed: boolean }[];
+  active?: Record<string, unknown> | null; defaults?: Record<string, unknown>;
+}
+export interface Identity { legal_name: string | null; signatory: string | null; status: OrgStatus; status_reason: string | null }
+export interface ConsoleOrg {
+  id: string; name: string; kind: 'BUYER' | 'SUPPLIER'; platform: boolean; status: OrgStatus; status_reason: string | null; legal_name: string | null; signatory: string | null;
+  mandate_version: number | null; users: number; projects: number; concerns: number; inappropriate: number; flags: number; conduct: 'OK' | 'WATCH' | 'REVIEW';
+}
+export interface SbnConsole {
+  thresholds: { warn_at: number; review_at: number }; kill_switch: boolean; llm_mode: string;
+  organizations: { by_status: Record<string, number>; items: ConsoleOrg[] }; projects: Record<string, number>; needs_attention: string[];
+}

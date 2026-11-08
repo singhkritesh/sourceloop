@@ -31,6 +31,7 @@ from sourceloop.orchestrator.runtime import ProjectRuntime, RunConfig, RunExecut
 from sourceloop.policy.mandates import BuyerMandate, SupplierMandate
 from sourceloop.subagents.buyer_tools import build_buyer_tools
 from sourceloop.subagents.deliberation import LLMDeliberator
+from sourceloop.subagents.narration import LLMNarrator
 from sourceloop.subagents.supplier_tools import BuyerProfile, build_supplier_tools
 
 
@@ -103,6 +104,7 @@ class ScenarioSpec:
     weather: object | None = None            # live WeatherSource (connectors.base) set by the API in LIVE mode only
     weather_source: str = "recorded"
     supplier_tool_limits: dict = field(default_factory=dict)   # supplier id -> tool-call limit from that supplier ORGANIZATION's override
+    extra_excluded: tuple = ()                 # countries the buyer ORGANIZATION never buys from (its own limits), added to the need's
     org_pins: dict = field(default_factory=dict)               # which org override versions this run was built with (stored on the project)
     profile_source: str = "none"              # none | simulated (fills blank supplier fields from the complete registry)
     extra_watchlist: tuple = ()                # WatchEntry rows from the database (e.g. synced OFAC); merged into the buyer-visible registry
@@ -125,6 +127,11 @@ class ScenarioSpec:
     # explicit structured need fields from the API (category, volume_units, required_certs, ..., target_price); {} = synthetic need
     need_overrides: dict = field(default_factory=dict)
     supplier_pool: frozenset[str] | None = None  # demo installs: only these registry suppliers can be found (the ones with a standing login); None = the whole registry
+    patience: Decimal = Decimal(1)  # Studio workflow.negotiation.patience: how back-loaded each side's acceptable price is (1 = steady)
+    supplier_concession: Decimal = Decimal("0.5")  # Studio workflow.negotiation.supplier_concession: the share of the gap a supplier's steady counter closes
+    buyer_trade: Any = None     # agents.common.trade.Trade for the buyer (its own cost of money and value of a week); None = price only
+    supplier_trade: Any = None  # the same for every supplier agent: its own figures only
+    narrator: Any = None  # an object with `async say(agent, rnd, move, facts, allowed)`; tests inject one, a live run builds the model-backed one
     saved_profiles: dict = field(default_factory=dict)  # supplier id -> {field: value} from that supplier's own saved profile (fresh ones only)
 
 
@@ -158,6 +165,8 @@ def build_project(spec: ScenarioSpec, vis: Registry | None = None, full: Registr
         vis = Registry(vis.suppliers, [*vis.watchlist, *spec.extra_watchlist], vis.index_price)
     need: Need = make_needs(spec.seed)[spec.need_index]
     need, target_price = apply_need_overrides(need, spec.need_overrides)
+    if spec.extra_excluded:
+        need = dataclasses.replace(need, excluded_countries=tuple(sorted(set(need.excluded_countries) | set(spec.extra_excluded))))
     idx = vis.index_price[need.category]
     audit = audit or AuditLog(MemoryAuditStore(), FixedClock())
     ring = KeyRing(DerivedKeys(b"sourceloop-demo-secret"))
@@ -196,8 +205,13 @@ def build_project(spec: ScenarioSpec, vis: Registry | None = None, full: Registr
     # live run + llm_moves: the model chooses each agent's move from the code's menu; anywhere else the rule-based move is used (replay, tests)
     live_model = llm_cfg.mode == "live" and not getattr(providers.get(llm_cfg.effective("negotiation_buyer", "fast").provider), "is_stub", False)
     deliberator = LLMDeliberator(llm, project_id) if (spec.run.llm_moves and live_model) else None
+    narrator = spec.narrator or (LLMNarrator(llm, project_id) if (spec.run.llm_notes and live_model) else None)   # the words each agent says with its move
     buyer = BuyerAgent(AgentChannel("buyer", bus), btools, buyer_mandate.max_unit_price, buyer_mandate.target_unit_price,
-                       buyer_mandate.max_rounds, buyer_mandate.min_step_pct, spec.buyer_policy or BuyerPolicy(), deliberator=deliberator)
+                       buyer_mandate.max_rounds, buyer_mandate.min_step_pct, spec.buyer_policy or BuyerPolicy(), deliberator=deliberator,
+                       narrator=narrator, min_accept_round=spec.run.min_rounds)
+    buyer.patience = spec.patience
+    if spec.buyer_trade is not None:
+        buyer.trade, buyer.max_lead = spec.buyer_trade, buyer_mandate.max_lead_time_weeks
 
     spec_need = K.NeedSpec(id=need.id, category=need.category, industry=need.industry, volume_units=need.volume_units,
                            required_certs=need.required_certs, excluded_countries=need.excluded_countries,
@@ -217,7 +231,7 @@ def build_project(spec: ScenarioSpec, vis: Registry | None = None, full: Registr
             unit_cost=rec.unit_cost, min_margin_pct=spec.supplier_margin.get(sid, spec.margin_pct), max_capacity_units=max(rec.capacity_units or 1, 1),
             lead_time_weeks=rec.lead_time_weeks or 8, max_rounds=spec.max_rounds,
             provable_certificates=tuple(c.type for c in rec.certs if c.expires_on >= TODAY),
-            min_buyer_rating=spec.min_buyer_rating)
+            min_buyer_rating=spec.min_buyer_rating, **extra_mandate)
         org = f"sup-{sid}"
         ring.keys[org]
         bus.register(f"supplier:{sid}", org, mandate, rec.country)
@@ -230,6 +244,8 @@ def build_project(spec: ScenarioSpec, vis: Registry | None = None, full: Registr
                               facts={k: float(v) for k, v in (("capacity_units", rec.capacity_units), ("lead_time_weeks", rec.lead_time_weeks),
                                                               ("financial_risk", rec.financial_risk), ("years_in_business", rec.years_in_business))
                                      if v is not None} | {k: float(v) for k, v in spec.saved_profiles.get(sid, {}).items()},
+                              narrator=narrator, min_accept_round=spec.run.min_rounds, min_step_pct=mandate.min_step_pct, concession=spec.supplier_concession, patience=spec.patience,
+                              **({"trade": spec.supplier_trade} if spec.supplier_trade is not None else {}),
                               **({"deliberator": deliberator} if deliberator is not None else {}))
         return SupplierRuntime(sid, rec.name, rec.country, agent, mandate)
 

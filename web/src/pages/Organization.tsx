@@ -7,8 +7,9 @@ import { Badge, Dialog, Empty, ErrorBox, fmtTime, SkeletonList } from '../compon
 import { roleTitle, toolText } from '../lib/friendly';
 import { can, useAuth } from '../state/auth';
 import { toast } from '../state/ui';
+import { Limits, SbnConsoleTab, StatusBadge } from './OrgGovernance';
 
-type Tab = 'team' | 'agents' | 'orgs';
+type Tab = 'team' | 'agents' | 'orgs' | 'limits' | 'console';
 
 function Secret({ title, email, password, onClose }: { title: string; email: string; password: string; onClose: () => void }) {
   return (
@@ -228,9 +229,9 @@ function Organizations({ onManage, editable }: { onManage: (id: string) => void;
       <section className="card">
         <div className="card-head"><h2>Organizations</h2><span className="spacer" />
           <input className="input" style={{ width: 240 }} aria-label="Find an organization" placeholder="Find an organization" value={find} onChange={(e) => setFind(e.target.value)} /></div>
-        <table className="table"><thead><tr><th>Organization</th><th>Type</th><th>People</th><th>Projects</th><th>Own settings</th><th /></tr></thead>
+        <table className="table"><thead><tr><th>Organization</th><th>Type</th><th>Status</th><th>People</th><th>Projects</th><th>Own settings</th><th /></tr></thead>
           <tbody>{q.data?.items.filter((o) => !find.trim() || o.name.toLowerCase().includes(find.trim().toLowerCase())).slice(0, 100).map((o) => (
-            <tr key={o.id}><td><b>{o.name}</b> {o.platform && <Badge tone="info">SBN</Badge>}</td><td>{o.kind === 'BUYER' ? 'Buyer' : 'Supplier'}</td><td className="num">{o.users}</td><td className="num">{o.projects}</td>
+            <tr key={o.id}><td><b>{o.name}</b> {o.platform && <Badge tone="info">SBN</Badge>}</td><td>{o.kind === 'BUYER' ? 'Buyer' : 'Supplier'}</td><td>{o.platform ? <span className="muted">-</span> : <StatusBadge status={o.status} />}</td><td className="num">{o.users}</td><td className="num">{o.projects}</td>
               <td>{o.override_version ? `v${o.override_version}` : <span className="muted">platform defaults</span>}</td>
               <td style={{ textAlign: 'right' }}><button className="btn sm" onClick={() => onManage(o.id)}>Open</button></td></tr>))}</tbody></table>
       </section>
@@ -267,20 +268,27 @@ export function Organization() {
   const platform = role === 'SUPER_ADMIN' || role === 'EVALUATOR';
   const editable = can.editOrganization(role);
   const [orgId, setOrgId] = useState<string | undefined>(undefined);
-  const [tab, setTab] = useState<Tab>(platform ? 'orgs' : 'team');
+  const [tab, setTab] = useState<Tab>(platform ? 'console' : 'team');
   const info = useQuery({ queryKey: ['org', orgId], queryFn: () => org.get(orgId) });
   // SBN starts on the list of organizations; Team and Agent settings only make sense once an organization is open
-  const tabs: [Tab, string][] = platform && !orgId ? [['orgs', 'Organizations']] : [...(platform ? ([['orgs', 'Organizations']] as [Tab, string][]) : []), ['team', 'Team'], ['agents', 'Agent settings']];
+  const own: [Tab, string][] = [['team', 'Team'], ['limits', 'Identity & limits'], ['agents', 'Agent settings']];
+  const tabs: [Tab, string][] = platform && !orgId ? [['console', 'Console'], ['orgs', 'Organizations']] : [...(platform ? ([['console', 'Console'], ['orgs', 'Organizations']] as [Tab, string][]) : []), ...own];
   const showing = platform && !orgId && tab !== 'orgs' ? 'SBN' : info.data?.name;
   return (
     <>
       <div className="page-head"><div className="grow"><h1>{platform ? 'Organizations' : 'Your organization'}</h1>
         <p>{platform ? 'SBN view across every organization. Open one to manage its people and its own-side agent settings.' : `${info.data?.name ?? ''} — manage your people and tune your own agents.`}</p></div>
-        {platform && orgId && <button className="btn" onClick={() => { setOrgId(undefined); setTab('orgs'); }}>All organizations</button>}</div>
+        {platform && orgId && <button className="btn" onClick={() => { setOrgId(undefined); setTab('console'); }}>All organizations</button>}</div>
       {platform && orgId && <p className="hint" style={{ marginBottom: 8 }}>Managing: <b>{showing}</b> ({info.data?.kind?.toLowerCase()})</p>}
       <div className="tabs" role="tablist" style={{ marginBottom: 12 }}>
         {tabs.map(([t, l]) => <button key={t} role="tab" aria-selected={tab === t} className="tab" onClick={() => setTab(t)}>{l}</button>)}
       </div>
+      {info.data && info.data.status !== 'ACTIVE' && !(platform && !orgId) && (
+        <div className={`callout ${info.data.status === 'SUSPENDED' ? 'bad' : 'warn'}`} role="status" style={{ marginBottom: 12 }}><div>{info.data.status === 'PENDING'
+          ? 'Waiting for SBN to verify this organization. Declare the legal name and signatory, sign your limits and add your people; projects can start once SBN has verified it.'
+          : 'This organization is suspended by SBN: no new projects and its agents are not used until the suspension is lifted. People can still sign in and read.'}</div></div>)}
+      {tab === 'console' && platform && <SbnConsoleTab editable={editable} onManage={(id) => { setOrgId(id); setTab('team'); }} />}
+      {tab === 'limits' && <Limits orgId={orgId} editable={editable && can.editLimits(role)} />}
       {tab === 'orgs' && platform && <Organizations editable={editable} onManage={(id) => { setOrgId(id); setTab('team'); }} />}
       {tab === 'team' && <Team orgId={orgId} editable={editable} />}
       {tab === 'agents' && <AgentSettings orgId={orgId} editable={editable} />}

@@ -46,6 +46,7 @@ from sourceloop.data.models import (
     AuditEvent,
     Contract,
     Message,
+    Offer,
     Organization,
     Project,
     ProjectSupplier,
@@ -361,6 +362,40 @@ async def audit_list(pid: uuid.UUID, request: Request, p: Principal = Depends(re
     return {"items": [_audit_out(e) for e in rows]}
 
 
+async def _priced(db: AsyncSession, pid: uuid.UUID, events: list[dict[str, Any]]) -> tuple[dict[str, str], dict[str, str]]:
+    """message id -> 'PRICE per unit, N weeks (round R)' for the offers, counters and accepts among these events. An accept is shown at the price of the offer
+    it accepted. The caller passes only events this reader may see, so no figure of a thread the reader is not in is ever looked up."""
+    kinds: dict[uuid.UUID, str] = {}
+    for e in events:
+        ev = (e.get("evidence") or [{}])[0] if isinstance(e.get("evidence"), list) and e.get("evidence") else {}
+        if e.get("action") == "message_delivered" and ev.get("type") in ("OFFER", "COUNTER", "ACCEPT") and ev.get("id"):
+            try:
+                kinds[uuid.UUID(str(ev["id"]))] = str(ev["type"])
+            except ValueError:
+                continue
+    if not kinds:
+        return {}, {}
+    accepted: dict[uuid.UUID, uuid.UUID] = {}
+    spoken: dict[str, str] = {}
+    for m in (await db.execute(select(Message).where(Message.project_id == pid, Message.id.in_(list(kinds))))).scalars():
+        if (m.payload or {}).get("note"):
+            spoken[str(m.id)] = str(m.payload["note"])
+        if kinds.get(m.id) != "ACCEPT":
+            continue
+        try:
+            accepted[m.id] = uuid.UUID(str((m.payload or {}).get("offer_id")))
+        except ValueError:
+            continue
+    want = {k for k, t in kinds.items() if t != "ACCEPT"} | set(accepted.values())
+    offers = {o.message_id: o for o in (await db.execute(select(Offer).where(Offer.project_id == pid, Offer.message_id.in_(want)))).scalars()} if want else {}
+    out: dict[str, str] = {}
+    for k, t in kinds.items():
+        o = offers.get(accepted.get(k) if t == "ACCEPT" else k)
+        if o is not None:
+            out[str(k)] = f"{o.unit_price.quantize(Decimal('0.0001'))} per unit, {o.lead_time_weeks} weeks (round {o.round})"
+    return out, spoken
+
+
 @router.get("/{pid}/record")
 async def project_record(pid: uuid.UUID, request: Request, p: Principal = Depends(require_role(*PROJECT_READERS)), db: AsyncSession = Depends(get_session),
                          after_seq: int = Query(0, ge=0), limit: int = Query(300, ge=1, le=500)) -> dict:
@@ -372,11 +407,14 @@ async def project_record(pid: uuid.UUID, request: Request, p: Principal = Depend
     if supplier_scoped(p):
         mine = set(await own_supplier_ids(db, p, pid))
         raw = (await _supplier_audit(request, db, p, proj, after_seq, limit))["items"]
-        items = [{"seq": e["seq"], "ts": e["ts"], "who": (d := describe(e, names, mine))[0], "what": d[1]} for e in raw]
+        priced, spoken = await _priced(db, pid, raw)
+        items = [{"seq": e["seq"], "ts": e["ts"], "who": (d := describe(e, names, mine, priced, spoken))[0], "what": d[1]} for e in raw]
         return {"items": items, "next_after_seq": items[-1]["seq"] if items else after_seq, "chain": None}
     rows = (await db.execute(select(AuditEvent).where(AuditEvent.project_id == str(pid), AuditEvent.seq > after_seq)
                              .order_by(AuditEvent.seq).limit(limit))).scalars().all()
-    items = [{"seq": e.seq, "ts": e.ts.isoformat(), "who": (d := describe(_audit_out(e), names))[0], "what": d[1]} for e in rows]
+    outs = [_audit_out(e) for e in rows]
+    priced, spoken = await _priced(db, pid, outs)
+    items = [{"seq": o["seq"], "ts": o["ts"], "who": (d := describe(o, names, None, priced, spoken))[0], "what": d[1]} for o in outs]
     allrows = (await db.execute(select(AuditEvent).where(AuditEvent.project_id == str(pid)).order_by(AuditEvent.seq))).scalars().all()
     anchor = await db.get(AuditAnchor, str(pid))
     ok, _bad = verify_chain([to_record(e) for e in allrows], anchor=(anchor.seq, anchor.hash) if anchor else None)

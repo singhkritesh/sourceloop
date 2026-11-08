@@ -66,6 +66,7 @@ export const can = {
   seeSavedProfile: (r?: Role) => r === 'SUPPLIER',   // the supplier user keeps its organization's declared figures (the supplier admin reaches it through the API only)
   seeOrganization: (r?: Role) => r === 'ADMIN' || r === 'SUPER_ADMIN' || r === 'EVALUATOR',
   editOrganization: (r?: Role) => r === 'ADMIN' || r === 'SUPER_ADMIN',
+  editLimits: (r?: Role) => r === 'ADMIN',   // the organization's own limits: its admin only; SBN sees that they exist, never the values
   manageOrganizations: (r?: Role) => r === 'SUPER_ADMIN' || r === 'EVALUATOR',
 };
 export const homeFor = (r?: Role): string => (r === 'DESIGNER' ? '/studio' : '/projects');
